@@ -1,0 +1,6 @@
+{
+  "name": "Capstone Block Industry",
+  "description": "Capstone Block Industry casts solid blocks, hollow blocks and reinforced well rings in Elesekan, Ibeju-Lekki, Lagos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
