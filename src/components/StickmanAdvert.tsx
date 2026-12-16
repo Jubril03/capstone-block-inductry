@@ -1,6 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Loader2, Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import type { ViewName } from '../data/catalog';
+import scene0Wav from '../assets/audio/scene-0-v3.wav';
+import scene1Wav from '../assets/audio/scene-1-v3.wav';
+import scene2Wav from '../assets/audio/scene-2-v3.wav';
+import scene3Wav from '../assets/audio/scene-3-v3.wav';
+import scene4Wav from '../assets/audio/scene-4-v3.wav';
+
+const BUNDLED_SCENE_AUDIO: Record<number, string> = {
+  0: scene0Wav,
+  1: scene1Wav,
+  2: scene2Wav,
+  3: scene3Wav,
+  4: scene4Wav,
+};
+
+const SILENT_WAV =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 interface AdvertScene {
   id: number;
@@ -405,6 +421,9 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
   }, []);
 
   const fetchSceneAudioUrl = useCallback(async (sceneId: number): Promise<string> => {
+    const bundledUrl = BUNDLED_SCENE_AUDIO[sceneId];
+    if (bundledUrl) return bundledUrl;
+
     const cached = audioUrlCacheRef.current.get(sceneId);
     if (cached) return cached;
 
@@ -412,16 +431,6 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
     if (existingPromise) return existingPromise;
 
     const promise = (async () => {
-      // Try static bundled asset first so it works on both static hosting and full-stack server
-      const staticRes = await fetch(`/audio/advert/scene-${sceneId}-v3.wav`).catch(() => null);
-      const staticType = staticRes?.headers.get('content-type') || '';
-      if (staticRes && staticRes.ok && !staticType.includes('text/html')) {
-        const blob = await staticRes.blob();
-        const objectUrl = URL.createObjectURL(blob);
-        audioUrlCacheRef.current.set(sceneId, objectUrl);
-        return objectUrl;
-      }
-
       const response = await fetch(`/api/advert-voice/${sceneId}?v=3`);
       if (!response.ok) {
         let message = 'Unable to load studio voiceover.';
@@ -460,15 +469,24 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
     }
 
     const playSceneVoice = async () => {
-      setAudioLoading(true);
       setAudioError(null);
       try {
-        const url = await fetchSceneAudioUrl(currentSceneIdx);
+        const bundledUrl = BUNDLED_SCENE_AUDIO[currentSceneIdx];
+        let url = bundledUrl;
+        if (!url) {
+          setAudioLoading(true);
+          url = await fetchSceneAudioUrl(currentSceneIdx);
+        }
         if (cancelled || !voiceOnRef.current || !playingRef.current) return;
 
-        // Prefetch next scene silently so transitions feel instant
+        // Warm next scene asset silently so transitions feel instant
         const nextIdx = (currentSceneIdx + 1) % SCENES.length;
-        void fetchSceneAudioUrl(nextIdx).catch(() => {});
+        const nextBundled = BUNDLED_SCENE_AUDIO[nextIdx];
+        if (nextBundled) {
+          void fetch(nextBundled).catch(() => {});
+        } else {
+          void fetchSceneAudioUrl(nextIdx).catch(() => {});
+        }
 
         if (!audioElRef.current) {
           audioElRef.current = new Audio();
@@ -527,15 +545,12 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
       audioElRef.current = new Audio();
     }
 
-    const SILENT_WAV =
-      'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-
     const unlockOnGesture = () => {
       if (audioUnlockedRef.current) return;
       const audio = audioElRef.current;
       if (!audio) return;
 
-      if (audio.src && audio.src.startsWith('blob:')) {
+      if (audio.src && audio.src !== SILENT_WAV) {
         if (voiceOnRef.current && playingRef.current && audio.paused) {
           audio.currentTime = 0;
           sceneElapsedRef.current = 0;
@@ -554,7 +569,7 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
         return;
       }
 
-      // Bless this HTMLAudioElement synchronously while scene WAV is still fetching
+      // Bless this HTMLAudioElement synchronously while scene audio initializes
       audio.src = SILENT_WAV;
       void audio
         .play()
