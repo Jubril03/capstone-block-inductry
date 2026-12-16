@@ -385,6 +385,7 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
   const awaitingGestureRef = useRef(false);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const audioUnlockedRef = useRef(false);
   const audioUrlCacheRef = useRef<Map<number, string>>(new Map());
   const inFlightRef = useRef<Map<number, Promise<string>>>(new Map());
 
@@ -411,7 +412,17 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
     if (existingPromise) return existingPromise;
 
     const promise = (async () => {
-      const response = await fetch(`/api/advert-voice/${sceneId}?v=2`);
+      // Try static bundled asset first so it works on both static hosting and full-stack server
+      const staticRes = await fetch(`/audio/advert/scene-${sceneId}-v3.wav`).catch(() => null);
+      const staticType = staticRes?.headers.get('content-type') || '';
+      if (staticRes && staticRes.ok && !staticType.includes('text/html')) {
+        const blob = await staticRes.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        audioUrlCacheRef.current.set(sceneId, objectUrl);
+        return objectUrl;
+      }
+
+      const response = await fetch(`/api/advert-voice/${sceneId}?v=3`);
       if (!response.ok) {
         let message = 'Unable to load studio voiceover.';
         try {
@@ -479,6 +490,7 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
         setAudioLoading(false);
         await audio.play();
         if (!cancelled) {
+          audioUnlockedRef.current = true;
           awaitingGestureRef.current = false;
           setAwaitingGesture(false);
           sceneElapsedRef.current = 0;
@@ -486,6 +498,9 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
       } catch (err) {
         if (cancelled) return;
         setAudioLoading(false);
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
         if (err instanceof Error && err.name === 'NotAllowedError') {
           awaitingGestureRef.current = true;
           setAwaitingGesture(true);
@@ -506,32 +521,65 @@ export function StickmanAdvert({ onNavigate }: StickmanAdvertProps) {
     };
   }, [voiceOn, isPlaying, currentSceneIdx, fetchSceneAudioUrl, stopAudio]);
 
-  // Unlock automatic studio voiceover on the user's very first interaction if the browser blocked autoplay
+  // Eagerly create and unlock the persistent Audio element on the visitor's first interaction
   useEffect(() => {
-    if (!awaitingGesture || !voiceOn || !isPlaying) return;
+    if (!audioElRef.current) {
+      audioElRef.current = new Audio();
+    }
 
-    const unlockAudio = () => {
+    const SILENT_WAV =
+      'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+    const unlockOnGesture = () => {
+      if (audioUnlockedRef.current) return;
       const audio = audioElRef.current;
-      awaitingGestureRef.current = false;
-      setAwaitingGesture(false);
-      if (audio && audio.src) {
-        audio.currentTime = 0;
-        sceneElapsedRef.current = 0;
-        void audio.play().catch(() => {
-          awaitingGestureRef.current = true;
-          setAwaitingGesture(true);
-        });
+      if (!audio) return;
+
+      if (audio.src && audio.src.startsWith('blob:')) {
+        if (voiceOnRef.current && playingRef.current && audio.paused) {
+          audio.currentTime = 0;
+          sceneElapsedRef.current = 0;
+          void audio
+            .play()
+            .then(() => {
+              audioUnlockedRef.current = true;
+              awaitingGestureRef.current = false;
+              setAwaitingGesture(false);
+            })
+            .catch(() => {
+              awaitingGestureRef.current = true;
+              setAwaitingGesture(true);
+            });
+        }
+        return;
       }
+
+      // Bless this HTMLAudioElement synchronously while scene WAV is still fetching
+      audio.src = SILENT_WAV;
+      void audio
+        .play()
+        .then(() => {
+          audio.pause();
+          audio.currentTime = 0;
+          audioUnlockedRef.current = true;
+          awaitingGestureRef.current = false;
+          setAwaitingGesture(false);
+        })
+        .catch(() => {});
     };
 
-    window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
-    window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
+    window.addEventListener('click', unlockOnGesture, { passive: true });
+    window.addEventListener('touchend', unlockOnGesture, { passive: true });
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
+    window.addEventListener('keydown', unlockOnGesture, { passive: true });
 
     return () => {
-      window.removeEventListener('pointerdown', unlockAudio);
-      window.removeEventListener('keydown', unlockAudio);
+      window.removeEventListener('click', unlockOnGesture);
+      window.removeEventListener('touchend', unlockOnGesture);
+      window.removeEventListener('pointerdown', unlockOnGesture);
+      window.removeEventListener('keydown', unlockOnGesture);
     };
-  }, [awaitingGesture, voiceOn, isPlaying]);
+  }, []);
 
   // Clean up cached Blob URLs on unmount
   useEffect(() => {
